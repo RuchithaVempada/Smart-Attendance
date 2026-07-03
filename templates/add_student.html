@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Enrolled Students</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <header class="topbar">
+        <a class="app-name" href="{{ url_for('index') }}">
+            <span class="brand-mark small">SA</span>
+            <span>Smart Attendance</span>
+        </a>
+        <nav class="nav-actions">
+            <a href="{{ url_for('index') }}">Roll login</a>
+            <a href="{{ url_for('attendance') }}">Records</a>
+        </nav>
+    </header>
+
+    <main class="page-shell">
+        <section class="records-panel full-width">
+            <div class="section-heading">
+                <div>
+                    <p class="eyebrow">Face dataset</p>
+                    <h1>Enrolled students</h1>
+                </div>
+            </div>
+
+            <div class="student-list">
+                {% for roll, name in students %}
+                <article class="student-tile">
+                    <span>Roll {{ roll }}</span>
+                    <strong>{{ name }}</strong>
+                </article>
+                {% else %}
+                <p class="empty-cell">No face folders were found in dataset_faces.</p>
+                {% endfor %}
+            </div>
+        </section>
+    </main>
+</body>
+</html>

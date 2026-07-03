@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard | Smart Attendance</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <header class="topbar">
+        <a class="app-name" href="{{ url_for('dashboard') }}">
+            <span class="brand-mark small">SA</span>
+            <span>Smart Attendance</span>
+        </a>
+        <nav class="nav-actions">
+            <a href="{{ url_for('attendance') }}">Records</a>
+            <a href="{{ url_for('logout') }}">Logout</a>
+        </nav>
+    </header>
+
+    <main class="dashboard-grid">
+        <section class="hero-band">
+            <div>
+                <p class="eyebrow">Active identity</p>
+                <h1>{{ student.name }}</h1>
+                <p class="muted">Roll {{ student.id }} · {{ student.dept or 'Smart Attendance' }}</p>
+            </div>
+            <div class="summary-grid" id="summaryGrid">
+                <div>
+                    <strong id="totalStudents">{{ summary.students }}</strong>
+                    <span>Students</span>
+                </div>
+                <div>
+                    <strong id="entryCount">{{ summary.entries }}</strong>
+                    <span>Entries today</span>
+                </div>
+                <div>
+                    <strong id="exitCount">{{ summary.exits }}</strong>
+                    <span>Exits today</span>
+                </div>
+            </div>
+        </section>
+
+        <section class="scan-panel">
+            <div class="section-heading">
+                <div>
+                    <p class="eyebrow">Biometric gate</p>
+                    <h2>Camera scan</h2>
+                </div>
+                <span class="status-pill" id="cameraState">Camera loading</span>
+            </div>
+
+            <div class="camera-frame">
+                <video id="camera" autoplay playsinline muted></video>
+                <canvas id="snapshot" hidden></canvas>
+                <div class="scan-reticle"></div>
+            </div>
+
+            <div class="scan-actions">
+                <button class="primary-btn" type="button" data-event="ENTRY">Mark Entry</button>
+                <button class="secondary-btn" type="button" data-event="EXIT">Mark Exit</button>
+            </div>
+
+            <div class="result-box" id="resultBox" aria-live="polite"></div>
+        </section>
+
+        <section class="records-panel">
+            <div class="section-heading">
+                <div>
+                    <p class="eyebrow">Live register</p>
+                    <h2>Recent attendance</h2>
+                </div>
+                <a class="text-link" href="{{ url_for('attendance') }}">View all</a>
+            </div>
+
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Roll</th>
+                            <th>Name</th>
+                            <th>Event</th>
+                            <th>Status</th>
+                            <th>Time</th>
+                            <th>Photo</th>
+                        </tr>
+                    </thead>
+                    <tbody id="recordsBody">
+                        {% for row in logs %}
+                        <tr>
+                            <td>{{ row.student_id }}</td>
+                            <td>{{ row.name }}</td>
+                            <td>{{ row.event_type or 'FACE' }}</td>
+                            <td><span class="badge">{{ row.status or row.method or 'Recorded' }}</span></td>
+                            <td>{{ row.timestamp or (row.date ~ ' ' ~ row.time) }}</td>
+                            <td>
+                                {% if row.captured_image %}
+                                <a class="text-link" href="{{ url_for('static', filename=row.captured_image) }}" target="_blank">Open</a>
+                                {% else %}
+                                <span class="muted">-</span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% else %}
+                        <tr>
+                            <td colspan="6" class="empty-cell">No attendance records yet.</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </main>
+
+    <script>
+        const video = document.getElementById('camera');
+        const canvas = document.getElementById('snapshot');
+        const cameraState = document.getElementById('cameraState');
+        const resultBox = document.getElementById('resultBox');
+        const buttons = document.querySelectorAll('[data-event]');
+        const recordsBody = document.getElementById('recordsBody');
+
+        async function startCamera() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { width: { ideal: 960 }, height: { ideal: 720 }, facingMode: 'user' },
+                    audio: false
+                });
+                video.srcObject = stream;
+                cameraState.textContent = 'Camera ready';
+                cameraState.classList.add('ok');
+            } catch (error) {
+                cameraState.textContent = 'Camera blocked';
+                showResult('error', 'Camera permission is required for face attendance.');
+            }
+        }
+
+        function captureFrame() {
+            const width = video.videoWidth || 960;
+            const height = video.videoHeight || 720;
+            canvas.width = width;
+            canvas.height = height;
+            const context = canvas.getContext('2d');
+            context.drawImage(video, 0, 0, width, height);
+            return canvas.toDataURL('image/jpeg', 0.9);
+        }
+
+        function setBusy(isBusy) {
+            buttons.forEach((button) => {
+                button.disabled = isBusy;
+                button.classList.toggle('is-busy', isBusy);
+            });
+        }
+
+        function showResult(type, message) {
+            resultBox.className = `result-box ${type}`;
+            resultBox.textContent = message;
+        }
+
+        function prependRecord(record) {
+            const empty = recordsBody.querySelector('.empty-cell');
+            if (empty) {
+                recordsBody.innerHTML = '';
+            }
+
+            const row = document.createElement('tr');
+            row.innerHTML = `
+                <td>${record.roll_number}</td>
+                <td>${record.name}</td>
+                <td>${record.event_type}</td>
+                <td><span class="badge">${record.status}</span></td>
+                <td>${record.timestamp}</td>
+                <td><a class="text-link" href="/static/${record.captured_image}" target="_blank">Open</a></td>
+            `;
+            recordsBody.prepend(row);
+        }
+
+        async function submitScan(eventType) {
+            if (!video.srcObject) {
+                showResult('error', 'Camera is not ready.');
+                return;
+            }
+
+            setBusy(true);
+            cameraState.textContent = 'Scanning';
+            cameraState.classList.remove('ok');
+            showResult('neutral', 'Checking face match...');
+
+            try {
+                const response = await fetch('{{ url_for("scan_attendance") }}', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ event_type: eventType, image: captureFrame() })
+                });
+                const data = await response.json();
+                if (!response.ok || data.status !== 'success') {
+                    throw new Error(data.message || 'Attendance scan failed.');
+                }
+
+                showResult('success', data.message);
+                prependRecord(data.record);
+                document.getElementById('entryCount').textContent = data.summary.entries;
+                document.getElementById('exitCount').textContent = data.summary.exits;
+            } catch (error) {
+                showResult('error', error.message);
+            } finally {
+                cameraState.textContent = 'Camera ready';
+                cameraState.classList.add('ok');
+                setBusy(false);
+            }
+        }
+
+        buttons.forEach((button) => {
+            button.addEventListener('click', () => submitScan(button.dataset.event));
+        });
+
+        startCamera();
+    </script>
+</body>
+</html>
