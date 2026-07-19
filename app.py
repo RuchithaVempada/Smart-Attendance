@@ -16,9 +16,15 @@ MODEL_PATH = BASE_DIR / "face_model" / "trainer.yml"
 LABELS_PATH = BASE_DIR / "face_model" / "labels.npy"
 CAPTURE_DIR = BASE_DIR / "static" / "attendance_captures"
 FACE_THRESHOLD = 85.0
+MODEL_UNAVAILABLE_MESSAGE = "System under maintenance: Face model not trained yet."
+CV2_ERROR = getattr(cv2, "error", RuntimeError)
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SMART_ATTENDANCE_SECRET", "smart_attendance_local_secret")
+
+
+class FaceModelUnavailable(RuntimeError):
+    pass
 
 
 def get_db():
@@ -33,7 +39,7 @@ def table_columns(cursor, table_name):
 
 def parse_student_folder(folder_name):
     roll, _, raw_name = folder_name.partition("_")
-    if not roll:
+    if not roll or not roll.isdigit():
         return None
     name = raw_name.replace("_", " ").strip().title() or f"Student {roll}"
     return roll, name
@@ -123,11 +129,18 @@ def get_student(roll_number):
 
 def load_recognizer():
     if not MODEL_PATH.exists() or not LABELS_PATH.exists():
-        raise FileNotFoundError("Face model is missing. Run utils/face_train.py first.")
+        raise FaceModelUnavailable(MODEL_UNAVAILABLE_MESSAGE)
 
-    recognizer = cv2.face.LBPHFaceRecognizer_create()
-    recognizer.read(str(MODEL_PATH))
-    labels = np.load(str(LABELS_PATH), allow_pickle=True).item()
+    try:
+        recognizer = cv2.face.LBPHFaceRecognizer_create()
+        recognizer.read(str(MODEL_PATH))
+        labels = np.load(str(LABELS_PATH), allow_pickle=True).item()
+    except (AttributeError, OSError, ValueError, CV2_ERROR) as exc:
+        raise FaceModelUnavailable(MODEL_UNAVAILABLE_MESSAGE) from exc
+
+    if not isinstance(labels, dict) or not labels:
+        raise FaceModelUnavailable(MODEL_UNAVAILABLE_MESSAGE)
+
     return recognizer, labels
 
 
@@ -138,7 +151,11 @@ def decode_camera_frame(image_data):
     _, encoded = image_data.split(",", 1)
     image_bytes = base64.b64decode(encoded)
     np_buffer = np.frombuffer(image_bytes, dtype=np.uint8)
-    frame = cv2.imdecode(np_buffer, cv2.IMREAD_COLOR)
+    try:
+        frame = cv2.imdecode(np_buffer, cv2.IMREAD_COLOR)
+    except (AttributeError, CV2_ERROR) as exc:
+        raise ValueError("Camera frame could not be decoded.") from exc
+
     if frame is None:
         raise ValueError("Camera frame could not be decoded.")
     return frame
@@ -326,9 +343,6 @@ def dashboard():
 
 @app.route("/api/scan", methods=["POST"])
 def scan_attendance():
-    if "student_id" not in session:
-        return jsonify({"status": "error", "message": "Session expired. Enter roll number again."}), 401
-
     payload = request.get_json(silent=True) or {}
     event_type = payload.get("event_type", "ENTRY").upper()
     if event_type not in {"ENTRY", "EXIT"}:
@@ -337,31 +351,35 @@ def scan_attendance():
     try:
         frame = decode_camera_frame(payload.get("image"))
         matched_roll, confidence, face_box = recognize_face(frame)
-    except FileNotFoundError as exc:
-        return jsonify({"status": "error", "message": str(exc)}), 500
+    except FaceModelUnavailable as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 503
     except ValueError as exc:
         return jsonify({"status": "error", "message": str(exc)}), 400
 
     if matched_roll is None:
         return jsonify({"status": "error", "message": "No face detected. Face the camera and try again."}), 400
 
-    session_roll = str(session["student_id"])
     if float(confidence) > FACE_THRESHOLD:
         return jsonify({"status": "error", "message": "Face was not clear enough. Improve lighting and try again."}), 400
 
-    if str(matched_roll) != session_roll:
+    student = get_student(matched_roll)
+    if not student:
         return jsonify(
             {
                 "status": "error",
-                "message": "Face does not match the entered roll number.",
+                "message": "Recognized face is not registered in the attendance database.",
                 "matched_roll": matched_roll,
             }
-        ), 403
+        ), 404
 
-    captured_image = save_capture(frame, session_roll, event_type, face_box)
+    session["student_id"] = str(student["id"])
+    session["student_name"] = student["name"]
+    session["student_dept"] = student["dept"] or "Smart Attendance"
+
+    captured_image = save_capture(frame, matched_roll, event_type, face_box)
     record, error = insert_attendance(
-        session_roll,
-        session["student_name"],
+        matched_roll,
+        student["name"],
         event_type,
         confidence,
         captured_image,

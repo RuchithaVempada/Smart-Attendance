@@ -52,33 +52,36 @@ def capture_faces():
     )
     camera = cv2.VideoCapture(0)
     if not camera.isOpened():
+        camera.release()
         raise RuntimeError("Could not open the camera.")
 
     count = 0
     print("Collecting face images. Press Esc to stop.")
 
-    while count < 60:
-        ok, frame = camera.read()
-        if not ok:
-            break
-
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        faces = cascade.detectMultiScale(gray, scaleFactor=1.2, minNeighbors=5, minSize=(80, 80))
-
-        for (x, y, w, h) in faces:
-            count += 1
-            face = cv2.resize(gray[y : y + h, x : x + w], FACE_SIZE)
-            cv2.imwrite(str(student_dir / f"{count}.jpg"), face)
-            cv2.rectangle(frame, (x, y), (x + w, y + h), (25, 135, 84), 2)
-            if count >= 60:
+    try:
+        while count < 60:
+            ok, frame = camera.read()
+            if not ok:
                 break
 
-        cv2.imshow("Enroll Face", frame)
-        if cv2.waitKey(1) == 27:
-            break
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            faces = cascade.detectMultiScale(gray, scaleFactor=1.2, minNeighbors=5, minSize=(80, 80))
 
-    camera.release()
-    cv2.destroyAllWindows()
+            for (x, y, w, h) in faces:
+                count += 1
+                face = cv2.resize(gray[y : y + h, x : x + w], FACE_SIZE)
+                cv2.imwrite(str(student_dir / f"{count}.jpg"), face)
+                cv2.rectangle(frame, (x, y), (x + w, y + h), (25, 135, 84), 2)
+                if count >= 60:
+                    break
+
+            cv2.imshow("Enroll Face", frame)
+            if cv2.waitKey(1) == 27:
+                break
+    finally:
+        camera.release()
+        cv2.destroyAllWindows()
+
     print(f"Enrollment complete. Saved {count} images to {student_dir}.")
     print("Run: .venv\\Scripts\\python.exe utils\\face_train.py")
 
